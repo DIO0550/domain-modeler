@@ -47,7 +47,7 @@ test("Context に保持した変更は500ms後に自動で書き込む", async (
   });
 
   expect(writes).toEqual([
-    { path: "/documents/context.dcanvas", contents: '{"version":1}' },
+    { path: "/documents/context.dcanvas", contents: '{"version":1}', expectedContents: "{}" },
   ]);
   expect(probe.latest.current?.autoSave.status).toBe("idle");
 });
@@ -81,7 +81,7 @@ test("Context に保持した連続変更は最後の変更から500ms後に保�
   });
 
   expect(writes).toEqual([
-    { path: "/documents/context.dcanvas", contents: '{"version":2}' },
+    { path: "/documents/context.dcanvas", contents: '{"version":2}', expectedContents: "{}" },
   ]);
 });
 
@@ -111,7 +111,7 @@ test("Context に保持した連続変更は最大2秒で最新内容を保存�
   });
 
   expect(writes).toEqual([
-    { path: "/documents/context.dcanvas", contents: '{"version":19}' },
+    { path: "/documents/context.dcanvas", contents: '{"version":19}', expectedContents: "{}" },
   ]);
 });
 
@@ -142,7 +142,7 @@ test("一時停止中の未保存変更は再開後に保持したまま書き�
   });
 
   expect(writes).toEqual([
-    { path: "/documents/context.dcanvas", contents: '{"version":1}' },
+    { path: "/documents/context.dcanvas", contents: '{"version":1}', expectedContents: "{}" },
   ]);
 });
 
@@ -183,7 +183,7 @@ test("flush は Context に保持した未保存変更を即時に書き込む",
   });
 
   expect(writes).toEqual([
-    { path: "/documents/context.dcanvas", contents: '{"version":1}' },
+    { path: "/documents/context.dcanvas", contents: '{"version":1}', expectedContents: "{}" },
   ]);
   expect(probe.latest.current?.autoSave.status).toBe("idle");
 });
@@ -194,8 +194,8 @@ test("保存中の編集は完了後も Context の状態に残る", async () =>
   const writes: WriteCall[] = [];
   let releaseWrite: ((result: { type: "ok" }) => void) | undefined;
   const operations: AutoSaveOperations = {
-    writeFile: async (path, contents) => {
-      writes.push({ path, contents });
+    writeFile: async (request) => {
+      writes.push(request);
 
       return new Promise((resolve) => {
         releaseWrite = resolve;
@@ -216,7 +216,7 @@ test("保存中の編集は完了後も Context の状態に残る", async () =>
   });
 
   expect(writes).toEqual([
-    { path: "/documents/context.dcanvas", contents: '{"version":1}' },
+    { path: "/documents/context.dcanvas", contents: '{"version":1}', expectedContents: "{}" },
   ]);
   expect(probe.latest.current?.autoSave.status).toBe("saving");
 
@@ -305,12 +305,12 @@ test("書き込み失敗後は再試行間隔の経過後に Context が再書�
 
   const writes: WriteCall[] = [];
   const operations: AutoSaveOperations = {
-    writeFile: async (path, contents) => {
-      writes.push({ path, contents });
+    writeFile: async (request) => {
+      writes.push(request);
 
       return {
         type: "err",
-        error: { kind: "writeFailed", path, message: "disk full" },
+        error: { kind: "writeFailed", path: request.path, message: "disk full" },
       };
     },
 
@@ -341,8 +341,8 @@ test("書き込み失敗後は再試行間隔の経過後に Context が再書�
   });
 
   expect(writes).toEqual([
-    { path: "/documents/context.dcanvas", contents: '{"version":1}' },
-    { path: "/documents/context.dcanvas", contents: '{"version":1}' },
+    { path: "/documents/context.dcanvas", contents: '{"version":1}', expectedContents: "{}" },
+    { path: "/documents/context.dcanvas", contents: '{"version":1}', expectedContents: "{}" },
   ]);
 });
 
@@ -352,8 +352,8 @@ test("保存中のflushは進行中の書き込みの完了後に最新内容を
   const writes: WriteCall[] = [];
   const pendingWrites: Array<(result: { type: "ok" }) => void> = [];
   const operations: AutoSaveOperations = {
-    writeFile: async (path, contents) => {
-      writes.push({ path, contents });
+    writeFile: async (request) => {
+      writes.push(request);
 
       return new Promise((resolve) => {
         pendingWrites.push(resolve);
@@ -374,7 +374,7 @@ test("保存中のflushは進行中の書き込みの完了後に最新内容を
   });
 
   expect(writes).toEqual([
-    { path: "/documents/context.dcanvas", contents: '{"version":1}' },
+    { path: "/documents/context.dcanvas", contents: '{"version":1}', expectedContents: "{}" },
   ]);
 
   act(() => {
@@ -395,8 +395,12 @@ test("保存中のflushは進行中の書き込みの完了後に最新内容を
   });
 
   expect(writes).toEqual([
-    { path: "/documents/context.dcanvas", contents: '{"version":1}' },
-    { path: "/documents/context.dcanvas", contents: '{"version":2}' },
+    { path: "/documents/context.dcanvas", contents: '{"version":1}', expectedContents: "{}" },
+    {
+      path: "/documents/context.dcanvas",
+      contents: '{"version":2}',
+      expectedContents: '{"version":1}',
+    },
   ]);
 
   await act(async () => {
@@ -443,10 +447,12 @@ test("明示上書き中に加えた編集は上書き完了後も未保存変�
     {
       path: "/documents/context.dcanvas",
       contents: '{"version":1}',
+      expectedContents: undefined,
     },
     {
       path: "/documents/context.dcanvas",
       contents: '{"version":2}',
+      expectedContents: '{"version":1}',
     },
   ]);
 });
@@ -502,7 +508,7 @@ test("文書パスを切り替えたあとの変更は新しいパスへ書き�
   });
 
   expect(writes).toEqual([
-    { path: "/documents/other.dcanvas", contents: '{"other":false}' },
+    { path: "/documents/other.dcanvas", contents: '{"other":false}', expectedContents: '{"other":true}' },
   ]);
 });
 
@@ -512,8 +518,8 @@ test("文書パスを切り替えると進行中の書き込み結果を新し�
   const writes: WriteCall[] = [];
   let releaseWrite: ((result: { type: "ok" }) => void) | undefined;
   const operations: AutoSaveOperations = {
-    writeFile: async (path, contents) => {
-      writes.push({ path, contents });
+    writeFile: async (request) => {
+      writes.push(request);
 
       return new Promise((resolve) => {
         releaseWrite = resolve;
@@ -534,7 +540,7 @@ test("文書パスを切り替えると進行中の書き込み結果を新し�
   });
 
   expect(writes).toEqual([
-    { path: "/documents/context.dcanvas", contents: '{"version":1}' },
+    { path: "/documents/context.dcanvas", contents: '{"version":1}', expectedContents: "{}" },
   ]);
 
   probe.rerender({
@@ -578,6 +584,6 @@ test("タイマー設定時刻に小数があっても期限後に編集内容�
   await act(async () => vi.advanceTimersByTimeAsync(AUTO_SAVE_DEBOUNCE_MS));
 
   expect(writes).toEqual([
-    { path: "/documents/context.dcanvas", contents: "edited" },
+    { path: "/documents/context.dcanvas", contents: "edited", expectedContents: "{}" },
   ]);
 });

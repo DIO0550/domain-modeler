@@ -6,7 +6,7 @@ import {
   type AutoSaveOperations,
 } from "../index";
 
-type WriteCall = Readonly<{ path: string; contents: string }>;
+type WriteCall = Readonly<{ path: string; contents: string; expectedContents: string | undefined }>;
 
 /**
  * 呼び出し履歴を記録する自動保存用の外部操作を組み立てる。
@@ -15,8 +15,8 @@ type WriteCall = Readonly<{ path: string; contents: string }>;
  * @returns テスト用の自動保存操作。
  */
 const operationsRecording = (writes: WriteCall[]): AutoSaveOperations => ({
-  writeFile: async (path, contents) => {
-    writes.push({ path, contents });
+  writeFile: async (request) => {
+    writes.push(request);
 
     return { type: "ok" };
   },
@@ -50,7 +50,7 @@ test("変更から500ms経過すると最新内容を1回だけ書き込む", as
   autoSave = await AutoSave.saveIfDue(autoSave, operations);
 
   expect(writes).toEqual([
-    { path: "/documents/context.dcanvas", contents: '{"version":1}' },
+    { path: "/documents/context.dcanvas", contents: '{"version":1}', expectedContents: "{}" },
   ]);
   expect(autoSave.status).toBe("idle");
 });
@@ -83,7 +83,7 @@ test("連続変更中は最後の変更から500ms後に保存する", async () 
   autoSave = await AutoSave.saveIfDue(autoSave, operations);
 
   expect(writes).toEqual([
-    { path: "/documents/context.dcanvas", contents: '{"version":2}' },
+    { path: "/documents/context.dcanvas", contents: '{"version":2}', expectedContents: "{}" },
   ]);
 });
 
@@ -115,7 +115,7 @@ test("連続変更中は最大2秒で最新内容を保存する", async () => {
   autoSave = await AutoSave.saveIfDue(autoSave, operations);
 
   expect(writes).toEqual([
-    { path: "/documents/context.dcanvas", contents: '{"version":19}' },
+    { path: "/documents/context.dcanvas", contents: '{"version":19}', expectedContents: "{}" },
   ]);
 });
 
@@ -153,8 +153,8 @@ test("最大間隔で保存した後も変更が続けば次の2秒で再保存�
   autoSave = await AutoSave.saveIfDue(autoSave, operations);
 
   expect(writes).toEqual([
-    { path: "/documents/context.dcanvas", contents: '{"version":0}' },
-    { path: "/documents/context.dcanvas", contents: '{"version":20}' },
+    { path: "/documents/context.dcanvas", contents: '{"version":0}', expectedContents: "{}" },
+    { path: "/documents/context.dcanvas", contents: '{"version":20}', expectedContents: '{"version":0}' },
   ]);
 });
 
@@ -197,7 +197,7 @@ test("トランザクション終了後は未保存変更を保存する", async
   autoSave = await AutoSave.saveIfDue(autoSave, operations);
 
   expect(writes).toEqual([
-    { path: "/documents/context.dcanvas", contents: '{"version":1}' },
+    { path: "/documents/context.dcanvas", contents: '{"version":1}', expectedContents: "{}" },
   ]);
 });
 
@@ -217,7 +217,7 @@ test("トランザクション中でもflushは待たずに保存する", async 
   autoSave = await AutoSave.flush(autoSave, operations);
 
   expect(writes).toEqual([
-    { path: "/documents/context.dcanvas", contents: '{"version":1}' },
+    { path: "/documents/context.dcanvas", contents: '{"version":1}', expectedContents: "{}" },
   ]);
   expect(autoSave.status).toBe("idle");
 });

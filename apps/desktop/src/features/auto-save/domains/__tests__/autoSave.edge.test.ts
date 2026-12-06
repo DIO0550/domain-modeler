@@ -7,7 +7,7 @@ import {
   type AutoSaveOperations,
 } from "../index";
 
-type WriteCall = Readonly<{ path: string; contents: string }>;
+type WriteCall = Readonly<{ path: string; contents: string; expectedContents: string | undefined }>;
 
 /**
  * 書き込み失敗を返す自動保存用の外部操作を組み立てる。
@@ -16,12 +16,12 @@ type WriteCall = Readonly<{ path: string; contents: string }>;
  * @returns テスト用の自動保存操作。
  */
 const operationsFailing = (writes: WriteCall[]): AutoSaveOperations => ({
-  writeFile: async (path, contents) => {
-    writes.push({ path, contents });
+  writeFile: async (request) => {
+    writes.push(request);
 
     return {
       type: "err",
-      error: { kind: "writeFailed", path, message: "disk full" },
+      error: { kind: "writeFailed", path: request.path, message: "disk full" },
     };
   },
 
@@ -60,8 +60,8 @@ test("書き込み失敗後は再試行間隔の経過後に再度書き込む",
   autoSave = await AutoSave.saveIfDue(autoSave, operations);
 
   expect(writes).toEqual([
-    { path: "/documents/context.dcanvas", contents: '{"version":1}' },
-    { path: "/documents/context.dcanvas", contents: '{"version":1}' },
+    { path: "/documents/context.dcanvas", contents: '{"version":1}', expectedContents: "{}" },
+    { path: "/documents/context.dcanvas", contents: '{"version":1}', expectedContents: "{}" },
   ]);
 });
 
@@ -124,8 +124,8 @@ test("書き込み失敗中の編集は failed のまま再試行間隔を維持
   autoSave = await AutoSave.saveIfDue(autoSave, operations);
 
   expect(writes).toEqual([
-    { path: "/documents/context.dcanvas", contents: '{"version":1}' },
-    { path: "/documents/context.dcanvas", contents: '{"version":2}' },
+    { path: "/documents/context.dcanvas", contents: '{"version":1}', expectedContents: "{}" },
+    { path: "/documents/context.dcanvas", contents: '{"version":2}', expectedContents: "{}" },
   ]);
 });
 
@@ -133,9 +133,9 @@ test("writeFile が失敗結果を返すと saveIfDue は failed になる", asy
   vi.useFakeTimers();
 
   const operations: AutoSaveOperations = {
-    writeFile: async (path) => ({
+    writeFile: async (request) => ({
       type: "err",
-      error: { kind: "writeFailed", path, message: "disk full" },
+      error: { kind: "writeFailed", path: request.path, message: "disk full" },
     }),
 
     now: () => Date.now(),

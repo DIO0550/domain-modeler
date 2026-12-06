@@ -7,7 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { writeFileAsResult } from "@/libs/file-write";
+import { writeFileRequestAsResult } from "@/libs/file-write";
 import { AutoSave, type AutoSaveOperations } from "../domains";
 
 /** Context 経由で公開する、1文書の自動保存操作。 */
@@ -41,8 +41,12 @@ const asResultOperations = (
 ): AutoSaveOperations => ({
   ...operations,
 
-  writeFile: (path, contents) =>
-    writeFileAsResult(operations.writeFile, { path, contents }),
+  writeFile: (request) =>
+    writeFileRequestAsResult(
+      (path, contents, expectedContents) =>
+        operations.writeFile({ path, contents, expectedContents }),
+      request,
+    ),
 });
 
 type AutoSaveProviderProps = Readonly<{
@@ -157,10 +161,11 @@ function AutoSaveSession({
 
       replaceAutoSave(saving);
 
-      const result = await operationsRef.current.writeFile(
-        saving.path,
-        saving.writingContents,
-      );
+      const result = await operationsRef.current.writeFile({
+        path: saving.path,
+        contents: saving.writingContents,
+        expectedContents: saving.lastSavedContents,
+      });
 
       replaceAutoSave((latest) =>
         AutoSave.finishSaving(latest, {
@@ -279,7 +284,11 @@ function AutoSaveSession({
           }
 
           const path = current.path;
-          const result = await operationsRef.current.writeFile(path, contents);
+          const result = await operationsRef.current.writeFile({
+            path,
+            contents,
+            expectedContents: undefined,
+          });
 
           if (result.type !== "ok") {
             return false;

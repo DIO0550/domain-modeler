@@ -4,6 +4,10 @@ export {
   AUTO_SAVE_RETRY_MS,
   AutoSave,
 } from "./domains";
-export type { AutoSaveDue, AutoSaveOperations } from "./domains";
+export type {
+  AutoSaveDue,
+  AutoSaveOperations,
+  AutoSaveWriteRequest,
+} from "./domains";
 export { AutoSaveProvider, useAutoSave } from "./hooks";
 export type { AutoSaveContextValue } from "./hooks";

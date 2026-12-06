@@ -45,7 +45,21 @@ export type FailedAutoSave = Readonly<{
   firstDirtyAt: number;
   lastFailedAt: number;
   transactionDepth: number;
-  error: FileWriteError;
+  error: Extract<FileWriteError, { kind: "writeFailed" }>;
+}>;
+
+/**
+ * ディスク上の内容が最後に確認した版と異なり、自動保存を止めて利用者の選択を待つ状態。
+ */
+export type ConflictAutoSave = Readonly<{
+  status: "conflict";
+  path: string;
+  lastSavedContents: string;
+  pendingContents: string;
+  diskContents: string;
+  lastChangedAt: number;
+  firstDirtyAt: number;
+  transactionDepth: number;
 }>;
 
 /** 保存先をまだ持たない編集内容。自動保存の書き込み状態へは遷移しない。 */
@@ -62,19 +76,29 @@ export type AutoSave =
   | IdleAutoSave
   | PendingAutoSave
   | SavingAutoSave
-  | FailedAutoSave;
+  | FailedAutoSave
+  | ConflictAutoSave;
 
 /** 次の自動保存までの待ち時間。 */
 export type AutoSaveDue =
   | Readonly<{ status: "notScheduled" }>
   | Readonly<{ status: "scheduled"; delayMs: number }>;
 
+/** 自動保存がファイルへ渡す書き込み要求。 */
+export type AutoSaveWriteRequest = Readonly<{
+  path: string;
+  contents: string;
+  expectedContents: string | undefined;
+}>;
+
 /**
  * 自動保存がファイルへ書き込むための外部操作。
  * `writeFile` は失敗も `FileWriteResult` で返す(例外は hooks 層で失敗結果へ変換してから渡す)。
+ * `expectedContents` があるときはディスク版が一致する場合だけ書き、異なれば競合を返す。
+ * `undefined` のときは利用者の明示的な上書きとして比較せずに書く。
  */
 export type AutoSaveOperations = Readonly<{
-  writeFile: (path: string, contents: string) => Promise<FileWriteResult>;
+  writeFile: (request: AutoSaveWriteRequest) => Promise<FileWriteResult>;
   now: () => number;
 }>;
 
@@ -151,6 +175,10 @@ export const AutoSave = {
     }
 
     if (contents === autoSave.lastSavedContents) {
+      if (autoSave.status === "conflict") {
+        return { ...autoSave, pendingContents: contents };
+      }
+
       if (autoSave.status !== "saving") {
         return toIdle(autoSave, contents);
       }
@@ -197,6 +225,10 @@ export const AutoSave = {
    * @returns 保存しないときは notScheduled、待つときは delayMs。
    */
   due(autoSave: AutoSave, now: number): AutoSaveDue {
+    if (autoSave.status === "conflict") {
+      return { status: "notScheduled" };
+    }
+
     if (autoSave.status === "failed") {
       return failedRetryDue(autoSave, now);
     }
@@ -332,10 +364,11 @@ const save = async (
     return autoSave;
   }
 
-  const result = await operations.writeFile(
-    saving.path,
-    saving.writingContents,
-  );
+  const result = await operations.writeFile({
+    path: saving.path,
+    contents: saving.writingContents,
+    expectedContents: saving.lastSavedContents,
+  });
 
   return AutoSave.finishSaving(saving, {
     contents: saving.writingContents,
@@ -349,13 +382,17 @@ const save = async (
  *
  * @param autoSave 書き込み中の自動保存状態。
  * @param outcome 書き込んだ内容とその結果。
- * @returns 成功して差分が無ければ idle、残差があれば pending、失敗なら failed。
+ * @returns 成功して差分が無ければ idle、残差があれば pending、競合なら conflict、失敗なら failed。
  */
 const applyWriteOutcome = (
   autoSave: SavingAutoSave,
   outcome: AutoSaveWriteOutcome,
 ): AutoSave => {
   if (outcome.result.type === "err") {
+    if (outcome.result.error.kind === "conflict") {
+      return toConflict(autoSave, outcome.result.error.diskContents);
+    }
+
     return toFailed(autoSave, outcome.result.error, outcome.now);
   }
 
@@ -398,7 +435,7 @@ const toIdle = (
  */
 const toFailed = (
   autoSave: SavingAutoSave,
-  error: FileWriteError,
+  error: Extract<FileWriteError, { kind: "writeFailed" }>,
   lastFailedAt: number,
 ): FailedAutoSave => ({
   status: "failed",
@@ -410,6 +447,27 @@ const toFailed = (
   lastFailedAt,
   transactionDepth: autoSave.transactionDepth,
   error,
+});
+
+/**
+ * ディスク版との競合を表す状態を返す。
+ *
+ * @param autoSave 書き込み中だった自動保存状態。
+ * @param diskContents 最後に確認した版と異なっていたディスク上の内容。
+ * @returns conflict 状態。
+ */
+const toConflict = (
+  autoSave: SavingAutoSave,
+  diskContents: string,
+): ConflictAutoSave => ({
+  status: "conflict",
+  path: autoSave.path,
+  lastSavedContents: autoSave.lastSavedContents,
+  pendingContents: autoSave.pendingContents,
+  diskContents,
+  lastChangedAt: autoSave.lastChangedAt,
+  firstDirtyAt: autoSave.firstDirtyAt,
+  transactionDepth: autoSave.transactionDepth,
 });
 
 /**
