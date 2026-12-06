@@ -19,6 +19,14 @@ pub enum FileWriteError {
         /// OS が返す失敗理由。
         message: String,
     },
+    /// ディスク上の内容が、呼び出し側が最後に確認した版と異なっていた。
+    Conflict {
+        /// 書き込み対象のパス。
+        path: String,
+        /// 比較時点で読めたディスク上の内容。
+        #[serde(rename = "diskContents")]
+        disk_contents: String,
+    },
 }
 
 /// ファイル書き込みの結果。成功も失敗も値として返す。
@@ -39,14 +47,38 @@ pub enum FileWriteResult {
 /// 同一ディレクトリの一時ファイルへ書いてから rename で置き換える。
 /// 失敗しても panic せず、[`FileWriteResult::Err`] を返す。
 /// 失敗時は対象パスの既存内容を置き換えない。
+/// `expected_contents` があるときは、現在のディスク版が一致する場合だけ書き込む。
+/// 比較と置換の間に別プロセスが書き換える余地は残る。
 ///
 /// # Arguments
 ///
 /// * `path` - 書き込むファイルのパス。
 /// * `contents` - 書き込む UTF-8 文字列。
-pub fn write_utf8_file(path: &str, contents: &str) -> FileWriteResult {
+/// * `expected_contents` - 最後に確認したディスク版。`None` なら比較せずに上書きする。
+pub fn write_utf8_file(
+    path: &str,
+    contents: &str,
+    expected_contents: Option<&str>,
+) -> FileWriteResult {
     let target_path = crate::ipc_path::decode(path);
     let target = target_path.as_path();
+
+    if let Some(expected) = expected_contents {
+        match read_existing_utf8(target) {
+            Ok(None) => {}
+            Ok(Some(current)) if current == expected => {}
+            Ok(Some(current)) => {
+                return FileWriteResult::Err {
+                    error: FileWriteError::Conflict {
+                        path: path.to_string(),
+                        disk_contents: current,
+                    },
+                };
+            }
+            Err(error) => return write_failed(path, &error.to_string()),
+        }
+    }
+
     let (temp_path, temp_file) = match create_overwrite_temp_file(target) {
         Ok(temp) => temp,
         Err(error) => return write_failed(path, &error.to_string()),
@@ -64,7 +96,11 @@ pub fn write_utf8_file(path: &str, contents: &str) -> FileWriteResult {
 /// IPC から渡された文書パスへ UTF-8 文字列をアトミックに書く。
 ///
 /// `.dcanvas` / `.dmodel` 以外の拡張子は拒否する。
-pub fn write_document_file(path: &str, contents: &str) -> FileWriteResult {
+pub fn write_document_file(
+    path: &str,
+    contents: &str,
+    expected_contents: Option<&str>,
+) -> FileWriteResult {
     let target_path = crate::ipc_path::decode(path);
 
     if !crate::file_dialog::is_document_path(&target_path) {
@@ -74,7 +110,15 @@ pub fn write_document_file(path: &str, contents: &str) -> FileWriteResult {
         );
     }
 
-    write_utf8_file(path, contents)
+    write_utf8_file(path, contents, expected_contents)
+}
+
+fn read_existing_utf8(target: &Path) -> io::Result<Option<String>> {
+    match fs::read_to_string(target) {
+        Ok(contents) => Ok(Some(contents)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// IPC から渡された文書パスへ UTF-8 文書を排他的に新規作成する。
