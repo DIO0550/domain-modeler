@@ -8,6 +8,7 @@ import {
 } from "react";
 import {
   Document,
+  ExternalChanges,
   History,
   Serialize,
   type History as CanvasHistory,
@@ -70,7 +71,7 @@ type DocumentWorkspaceProps = Readonly<{
 }>;
 
 const DEFAULT_AUTO_SAVE_OPERATIONS: AutoSaveOperations = {
-  writeFile,
+  writeFile: (request) => writeFile(request),
 
   now: () => performance.now(),
 };
@@ -347,7 +348,13 @@ function PersistedDocument({
       }
 
       if (result.status === "writeFailed") {
-        setSaveAttempt({ status: "failed", message: result.error.message });
+        setSaveAttempt({
+          status: "failed",
+          message:
+            result.error.kind === "writeFailed"
+              ? result.error.message
+              : "保存先の内容が変更されていたため作成できませんでした",
+        });
 
         return false;
       }
@@ -659,18 +666,27 @@ function PersistedDocument({
     return null;
   }
 
+  const writeConflict =
+    autoSave.autoSave.status === "conflict"
+      ? writeConflictOf(tab, autoSave.autoSave.diskContents, {
+          text,
+          history: canvas.history,
+        })
+      : undefined;
+  const activeConflict = externalConflict ?? writeConflict;
+
   const useExternalContents = (): void => {
-    if (externalConflict === undefined) {
+    if (activeConflict === undefined) {
       return;
     }
 
-    if (externalConflict.kind === "unreadable") {
+    if (activeConflict.kind === "unreadable") {
       return;
     }
 
-    if (externalConflict.kind === "changed") {
-      autoSave.acceptExternalContents(externalConflict.fileContents);
-      applyExternalDocument(externalConflict.document, {
+    if (activeConflict.kind === "changed") {
+      autoSave.acceptExternalContents(activeConflict.fileContents);
+      applyExternalDocument(activeConflict.document, {
         setText,
         canvasRef,
         dispatchCanvas,
@@ -681,8 +697,8 @@ function PersistedDocument({
     }
 
     const restored = ExternalFileEvents.restoreSavedContents(
-      externalConflict.document,
-      externalConflict.savedContents,
+      activeConflict.document,
+      activeConflict.savedContents,
     );
 
     if (!restored.ok) {
@@ -697,7 +713,7 @@ function PersistedDocument({
       return;
     }
 
-    autoSave.acceptExternalContents(externalConflict.savedContents);
+    autoSave.acceptExternalContents(activeConflict.savedContents);
     applyExternalDocument(restored.document, {
       setText,
       canvasRef,
@@ -707,7 +723,7 @@ function PersistedDocument({
   };
 
   const keepEditingContents = async (): Promise<void> => {
-    if (externalConflict === undefined) {
+    if (activeConflict === undefined) {
       return;
     }
 
@@ -781,7 +797,7 @@ function PersistedDocument({
           canvasRef={canvasRef}
           dispatchCanvas={dispatchCanvas}
           watchError={watchError}
-          externalConflict={externalConflict}
+          externalConflict={activeConflict}
           isActive={isActive}
           onUseExternalContents={useExternalContents}
           onKeepEditingContents={keepEditingContents}
@@ -942,11 +958,48 @@ const saveStatusOf = (autoSave: AutoSave): SaveIndicatorStatus => {
     return "saved";
   }
 
-  if (autoSave.status === "failed") {
+  if (autoSave.status === "failed" || autoSave.status === "conflict") {
     return "failed";
   }
 
   return "saving";
+};
+
+/**
+ * 書き込み時に検出したディスク版から、表示用の競合状態を組み立てる。
+ *
+ * @param tab 対象タブ。
+ * @param diskContents 最後に確認した版と異なっていたディスク上の内容。
+ * @param current 現在の編集内容。
+ * @returns 競合バナーへ渡す状態。
+ */
+const writeConflictOf = (
+  tab: Tab,
+  diskContents: string,
+  current: Readonly<{ text: string; history: CanvasHistory }>,
+): ExternalFileConflict => {
+  if (tab.documentType === "model") {
+    return {
+      kind: "changed",
+      document: { documentType: "model", contents: diskContents },
+      fileContents: diskContents,
+    };
+  }
+
+  const applied = ExternalChanges.apply(current.history, diskContents);
+
+  if (!applied.ok) {
+    return {
+      kind: "unreadable",
+      savedContents: Serialize.stringify(current.history.current),
+    };
+  }
+
+  return {
+    kind: "changed",
+    document: { documentType: "canvas", history: applied.value },
+    fileContents: diskContents,
+  };
 };
 
 const applyExternalDocument = (

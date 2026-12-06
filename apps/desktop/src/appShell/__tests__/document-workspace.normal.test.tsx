@@ -9,6 +9,7 @@ import {
   autoSaveBlockingFirstWrite,
   fileWatchDeferringFirstRead,
   undoCanvas,
+  writeComparingExpectedContents,
 } from "./document-workspace.test-support";
 import { TabsState } from "../tabs";
 
@@ -154,9 +155,9 @@ test("モデル文書の自動保存に失敗すると理由を画面へ表示�
   vi.useFakeTimers();
 
   const operations: AutoSaveOperations = {
-    writeFile: async (path) => ({
+    writeFile: async (request) => ({
       type: "err",
-      error: { kind: "writeFailed", path, message: "permission denied" },
+      error: { kind: "writeFailed", path: request.path, message: "permission denied" },
     }),
 
     now: Date.now,
@@ -286,7 +287,8 @@ test("未保存のモデル編集と外部変更が競合したら自動保存�
 
   const writes: string[] = [];
   const autoSaveOperations: AutoSaveOperations = {
-    writeFile: async (_path, contents) => {
+    writeFile: async (request) => {
+      const contents = request.contents;
       writes.push(contents);
 
       return { type: "ok" };
@@ -349,6 +351,135 @@ test("未保存のモデル編集と外部変更が競合したら自動保存�
   );
 });
 
+test("監視通知前に外部保存されても自動保存は外部版を上書きせず競合にする", async () => {
+  vi.useFakeTimers();
+
+  let notify: (event: FileWatchEvent) => void = () => {};
+
+  const disk = { contents: "" };
+  const writeAttempts: Array<
+    Readonly<{
+      contents: string;
+      expectedContents: string | undefined;
+    }>
+  > = [];
+  const autoSaveOperations: AutoSaveOperations = {
+    writeFile: async (request) => {
+      writeAttempts.push({
+        contents: request.contents,
+        expectedContents: request.expectedContents,
+      });
+
+      return writeComparingExpectedContents(disk, request);
+    },
+
+    now: Date.now,
+  };
+  const watchOperations: FileWatchOperations = {
+    watch: async (_path, onEvent) => {
+      notify = onEvent;
+
+      return { type: "ok", stop: async () => {} };
+    },
+
+    readFile: async () => ({ type: "ok", value: disk.contents }),
+  };
+  const tabsState = TabsState.reducer(TabsState.create(), {
+    type: "openTab",
+    path: "/documents/order.dmodel",
+    documentType: "model",
+  });
+  const { host } = renderWorkspace(
+    tabsState,
+    autoSaveOperations,
+    watchOperations,
+    () => {},
+  );
+  const input = host.querySelector("textarea");
+
+  act(() => {
+    Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      "value",
+    )?.set?.call(input, "local draft");
+    input?.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(450);
+  });
+
+  disk.contents = "external";
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(50);
+  });
+
+  expect(writeAttempts).toEqual([
+    { contents: "local draft", expectedContents: "" },
+  ]);
+  expect(disk.contents).toBe("external");
+  expect(host.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe(
+    "local draft",
+  );
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("競合");
+
+  await act(async () => {
+    notify({ type: "changed", path: "/documents/order.dmodel" });
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(disk.contents).toBe("external");
+  expect(host.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe(
+    "local draft",
+  );
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("競合");
+
+  const useExternal = Array.from(host.querySelectorAll("button")).find(
+    (button) => button.textContent === "外部変更を読み込む",
+  );
+
+  act(() => useExternal?.click());
+
+  expect(host.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe(
+    "external",
+  );
+});
+
+test("期待版が一致する通常の自動保存はディスクへ書き込む", async () => {
+  vi.useFakeTimers();
+
+  const disk = { contents: "" };
+  const autoSaveOperations: AutoSaveOperations = {
+    writeFile: async (request) =>
+      writeComparingExpectedContents(disk, request),
+
+    now: Date.now,
+  };
+  const tabsState = TabsState.reducer(TabsState.create(), {
+    type: "openTab",
+    path: "/documents/order.dmodel",
+    documentType: "model",
+  });
+  const { host } = renderWorkspace(tabsState, autoSaveOperations);
+  const input = host.querySelector("textarea");
+
+  act(() => {
+    Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      "value",
+    )?.set?.call(input, "local draft");
+    input?.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(500);
+  });
+
+  expect(disk.contents).toBe("local draft");
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
 test("外部変更の読込中は保留中のモデル編集を上書き保存しない", async () => {
   vi.useFakeTimers();
 
@@ -358,7 +489,8 @@ test("外部変更の読込中は保留中のモデル編集を上書き保存�
 
   const writes: string[] = [];
   const autoSaveOperations: AutoSaveOperations = {
-    writeFile: async (_path, contents) => {
+    writeFile: async (request) => {
+      const contents = request.contents;
       writes.push(contents);
 
       return { type: "ok" };
@@ -510,7 +642,8 @@ test("未保存編集のあるファイルが外部削除されたら保存を�
   const writes: string[] = [];
   const actions: string[] = [];
   const autoSaveOperations: AutoSaveOperations = {
-    writeFile: async (_path, contents) => {
+    writeFile: async (request) => {
+      const contents = request.contents;
       writes.push(contents);
 
       return { type: "ok" };
@@ -583,7 +716,8 @@ test("外部削除と競合した未保存編集を選ぶとファイルを再�
 
   const writes: string[] = [];
   const autoSaveOperations: AutoSaveOperations = {
-    writeFile: async (_path, contents) => {
+    writeFile: async (request) => {
+      const contents = request.contents;
       writes.push(contents);
 
       return { type: "ok" };
@@ -644,7 +778,8 @@ test("外部削除後の状態を確認できない間は保存を止め明示�
 
   const writes: string[] = [];
   const autoSaveOperations: AutoSaveOperations = {
-    writeFile: async (_path, contents) => {
+    writeFile: async (request) => {
+      const contents = request.contents;
       writes.push(contents);
 
       return { type: "ok" };
@@ -711,7 +846,8 @@ test("未編集時の外部変更を読めなくても明示的な解決まで�
 
   const writes: string[] = [];
   const autoSaveOperations: AutoSaveOperations = {
-    writeFile: async (_path, contents) => {
+    writeFile: async (request) => {
+      const contents = request.contents;
       writes.push(contents);
 
       return { type: "ok" };
@@ -780,7 +916,8 @@ test("監視バックエンドの実行時失敗を表示して自動保存を�
 
   const writes: string[] = [];
   const autoSaveOperations: AutoSaveOperations = {
-    writeFile: async (_path, contents) => {
+    writeFile: async (request) => {
+      const contents = request.contents;
       writes.push(contents);
 
       return { type: "ok" };
@@ -841,7 +978,8 @@ test("ファイル監視を開始できない場合も自動保存を停止す�
 
   const writes: string[] = [];
   const autoSaveOperations: AutoSaveOperations = {
-    writeFile: async (_path, contents) => {
+    writeFile: async (request) => {
+      const contents = request.contents;
       writes.push(contents);
 
       return { type: "ok" };
@@ -905,10 +1043,10 @@ test("保存中に外部変更を検出したら保存完了後にファイル�
   let diskContents = "external";
   let readCount = 0;
   const autoSaveOperations: AutoSaveOperations = {
-    writeFile: async (_path, contents) =>
+    writeFile: async (request) =>
       await new Promise((resolve) => {
         finishWrite = () => {
-          diskContents = contents;
+          diskContents = request.contents;
           resolve({ type: "ok" });
         };
       }),
@@ -1184,13 +1322,17 @@ test("キャンバス下書きの競合上書きに失敗しても再試行で�
 
   const writes: string[] = [];
   const autoSaveOperations: AutoSaveOperations = {
-    writeFile: async (path, contents) => {
-      writes.push(contents);
+    writeFile: async (request) => {
+      writes.push(request.contents);
 
       return writes.length === 2
         ? {
             type: "err",
-            error: { kind: "writeFailed", path, message: "disk full" },
+            error: {
+              kind: "writeFailed",
+              path: request.path,
+              message: "disk full",
+            },
           }
         : { type: "ok" };
     },
@@ -1293,7 +1435,8 @@ test("終了flushはキャンバスの編集中下書きを確定して保存す
   let flush: () => Promise<boolean> = async () => false;
 
   const autoSaveOperations: AutoSaveOperations = {
-    writeFile: async (_path, contents) => {
+    writeFile: async (request) => {
+      const contents = request.contents;
       writes.push(contents);
 
       return { type: "ok" };
@@ -1484,10 +1627,14 @@ test("外部キャンバス変更を取り込んだ後もundoで変更前へ戻�
 test("モデルを変更直後に背景化しても自動保存を継続する", async () => {
   vi.useFakeTimers();
 
-  const writes: Array<{ path: string; contents: string }> = [];
+  const writes: Array<{
+    path: string;
+    contents: string;
+    expectedContents: string | undefined;
+  }> = [];
   const operations: AutoSaveOperations = {
-    writeFile: async (path, contents) => {
-      writes.push({ path, contents });
+    writeFile: async (request) => {
+      writes.push(request);
 
       return { type: "ok" };
     },
@@ -1521,7 +1668,11 @@ test("モデルを変更直後に背景化しても自動保存を継続する",
   });
 
   expect(writes).toEqual([
-    { path: "/documents/order.dmodel", contents: "data Order = string" },
+    {
+      path: "/documents/order.dmodel",
+      contents: "data Order = string",
+      expectedContents: "",
+    },
   ]);
 });
 
@@ -1724,7 +1875,8 @@ test("ドラッグ中の一時位置は自動保存せず確定後の位置だ�
 
   const writes: string[] = [];
   const operations: AutoSaveOperations = {
-    writeFile: async (_path, contents) => {
+    writeFile: async (request) => {
+      const contents = request.contents;
       writes.push(contents);
 
       return { type: "ok" };

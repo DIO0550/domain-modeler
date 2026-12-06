@@ -12,6 +12,7 @@ import {
   newDocument,
   renderApp,
   saveShortcut,
+  type FilePayload,
 } from "./newDocument.test-support";
 
 afterEach(() => {
@@ -422,7 +423,7 @@ test("モデルの構造化プレビューは編集と文書切り替え後も�
 test("モデルの未保存入力を書き終えるまでタブを閉じない", async () => {
   let finishWrite: (result: { type: "ok" }) => void = () => {};
 
-  const writes: Array<{ path: string; contents: string }> = [];
+  const writes: FilePayload[] = [];
 
   mockCommands({
     save_file_dialog: () => "/draft.dmodel",
@@ -459,7 +460,11 @@ test("モデルの未保存入力を書き終えるまでタブを閉じない",
   await act(async () => Promise.resolve());
 
   expect(writes).toEqual([
-    { path: "/draft.dmodel", contents: "data Order = string" },
+    {
+      path: "/draft.dmodel",
+      contents: "data Order = string",
+      expectedContents: "",
+    },
   ]);
   expect(host.querySelector('[role="tab"]')).not.toBeNull();
 
