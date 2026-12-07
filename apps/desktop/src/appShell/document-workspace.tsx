@@ -258,11 +258,27 @@ function PersistedDocument({
   const [watchError, setWatchError] = useState<string>();
   const [externalConflict, setExternalConflict] =
     useState<ExternalFileConflict>();
+  const externalConflictRef = useRef<ExternalFileConflict | undefined>(
+    undefined,
+  );
   const textRef = useRef(text);
   const canvasRef = useRef(canvas);
 
   textRef.current = text;
   canvasRef.current = canvas;
+
+  /**
+   * 監視由来の競合を同期的に差し替える。
+   * resume 後の採用操作が、再描画前に取り消済みの版を適用しないようにする。
+   *
+   * @param next 次の競合。無ければ undefined。
+   */
+  const replaceExternalConflict = (
+    next: ExternalFileConflict | undefined,
+  ): void => {
+    externalConflictRef.current = next;
+    setExternalConflict(next);
+  };
 
   const flushDocument = async (): Promise<boolean> => {
     if (autoSave === undefined) {
@@ -461,7 +477,7 @@ function PersistedDocument({
         const snapshot = await autoSave.waitForPendingWrites();
 
         setWatchError(_event.message);
-        setExternalConflict({
+        replaceExternalConflict({
           kind: "unreadable",
           savedContents: snapshot.lastSavedContents,
         });
@@ -522,7 +538,7 @@ function PersistedDocument({
             setWatchError(undefined);
 
             if (hasUnsavedContents(settledSnapshot)) {
-              setExternalConflict({
+              replaceExternalConflict({
                 kind: "deleted",
                 document: latestDocument,
                 savedContents: settledSnapshot.lastSavedContents,
@@ -531,12 +547,13 @@ function PersistedDocument({
               return;
             }
 
+            replaceExternalConflict(undefined);
             autoSave.resume();
 
             return;
           }
 
-          setExternalConflict({
+          replaceExternalConflict({
             kind: "unreadable",
             savedContents: settledSnapshot.lastSavedContents,
           });
@@ -547,9 +564,7 @@ function PersistedDocument({
         setWatchError(undefined);
 
         if (result.status === "ignored") {
-          setExternalConflict((current) =>
-            current?.kind === "unreadable" ? undefined : current,
-          );
+          replaceExternalConflict(undefined);
           autoSave.resume();
 
           return;
@@ -559,9 +574,7 @@ function PersistedDocument({
           saveSnapshot.status === "saving" &&
           result.fileHash === saveSnapshot.writingContents
         ) {
-          setExternalConflict((current) =>
-            current?.kind === "unreadable" ? undefined : current,
-          );
+          replaceExternalConflict(undefined);
           autoSave.resume();
 
           return;
@@ -576,7 +589,7 @@ function PersistedDocument({
         }
 
         if (hasUnsavedContents(settledSnapshot)) {
-          setExternalConflict({
+          replaceExternalConflict({
             kind: "changed",
             document: result.document,
             fileContents: result.fileHash,
@@ -591,7 +604,7 @@ function PersistedDocument({
           canvasRef,
           dispatchCanvas,
         });
-        setExternalConflict(undefined);
+        replaceExternalConflict(undefined);
 
         return;
       }
@@ -609,7 +622,7 @@ function PersistedDocument({
       const snapshot = await autoSave.waitForPendingWrites();
 
       setWatchError(message);
-      setExternalConflict({
+      replaceExternalConflict({
         kind: "unreadable",
         savedContents: snapshot.lastSavedContents,
       });
@@ -676,29 +689,31 @@ function PersistedDocument({
   const activeConflict = externalConflict ?? writeConflict;
 
   const useExternalContents = (): void => {
-    if (activeConflict === undefined) {
+    const conflict = externalConflictRef.current ?? writeConflict;
+
+    if (conflict === undefined) {
       return;
     }
 
-    if (activeConflict.kind === "unreadable") {
+    if (conflict.kind === "unreadable") {
       return;
     }
 
-    if (activeConflict.kind === "changed") {
-      autoSave.acceptExternalContents(activeConflict.fileContents);
-      applyExternalDocument(activeConflict.document, {
+    if (conflict.kind === "changed") {
+      autoSave.acceptExternalContents(conflict.fileContents);
+      applyExternalDocument(conflict.document, {
         setText,
         canvasRef,
         dispatchCanvas,
       });
-      setExternalConflict(undefined);
+      replaceExternalConflict(undefined);
 
       return;
     }
 
     const restored = ExternalFileEvents.restoreSavedContents(
-      activeConflict.document,
-      activeConflict.savedContents,
+      conflict.document,
+      conflict.savedContents,
     );
 
     if (!restored.ok) {
@@ -713,17 +728,19 @@ function PersistedDocument({
       return;
     }
 
-    autoSave.acceptExternalContents(activeConflict.savedContents);
+    autoSave.acceptExternalContents(conflict.savedContents);
     applyExternalDocument(restored.document, {
       setText,
       canvasRef,
       dispatchCanvas,
     });
-    setExternalConflict(undefined);
+    replaceExternalConflict(undefined);
   };
 
   const keepEditingContents = async (): Promise<void> => {
-    if (activeConflict === undefined) {
+    const conflict = externalConflictRef.current ?? writeConflict;
+
+    if (conflict === undefined) {
       return;
     }
 
@@ -759,7 +776,7 @@ function PersistedDocument({
     }
 
     setWatchError(undefined);
-    setExternalConflict(undefined);
+    replaceExternalConflict(undefined);
   };
 
   return (
