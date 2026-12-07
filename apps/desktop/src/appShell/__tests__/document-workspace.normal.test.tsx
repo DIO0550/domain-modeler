@@ -351,6 +351,103 @@ test("未保存のモデル編集と外部変更が競合したら自動保存�
   );
 });
 
+test("外部変更が保存済み版へ戻ったら古い競合を消して自動保存を再開する", async () => {
+  vi.useFakeTimers();
+
+  let notify: (event: FileWatchEvent) => void = () => {};
+  let diskContents = "";
+
+  const writes: string[] = [];
+  const autoSaveOperations: AutoSaveOperations = {
+    writeFile: async (request) => {
+      writes.push(request.contents);
+      diskContents = request.contents;
+
+      return { type: "ok" };
+    },
+
+    now: Date.now,
+  };
+  const watchOperations: FileWatchOperations = {
+    watch: async (_path, onEvent) => {
+      notify = onEvent;
+
+      return { type: "ok", stop: async () => {} };
+    },
+
+    readFile: async () => ({ type: "ok", value: diskContents }),
+  };
+  const tabsState = TabsState.reducer(TabsState.create(), {
+    type: "openTab",
+    path: "/documents/order.dmodel",
+    documentType: "model",
+  });
+  const { host } = renderWorkspace(
+    tabsState,
+    autoSaveOperations,
+    watchOperations,
+    () => {},
+  );
+  const input = host.querySelector("textarea");
+
+  act(() => {
+    Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      "value",
+    )?.set?.call(input, "local draft");
+    input?.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+
+  diskContents = "external";
+  await act(async () => {
+    notify({ type: "changed", path: "/documents/order.dmodel" });
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("競合");
+
+  const staleUseExternal = Array.from(host.querySelectorAll("button")).find(
+    (button) => button.textContent === "外部変更を読み込む",
+  );
+
+  expect(staleUseExternal).toBeInstanceOf(HTMLButtonElement);
+
+  diskContents = "";
+  await act(async () => {
+    notify({ type: "changed", path: "/documents/order.dmodel" });
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  expect(
+    Array.from(host.querySelectorAll("button")).some(
+      (button) => button.textContent === "外部変更を読み込む",
+    ),
+  ).toBe(false);
+  expect(host.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe(
+    "local draft",
+  );
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1_000);
+  });
+
+  expect(writes).toEqual(["local draft"]);
+  expect(diskContents).toBe("local draft");
+  expect(host.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe(
+    "local draft",
+  );
+
+  act(() => staleUseExternal?.click());
+
+  expect(host.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe(
+    "local draft",
+  );
+  expect(diskContents).toBe("local draft");
+});
+
 test("監視通知前に外部保存されても自動保存は外部版を上書きせず競合にする", async () => {
   vi.useFakeTimers();
 
