@@ -138,7 +138,7 @@ fn 新規ファイルへ書くと内容が残る() {
     let path = workspace.path("note.dmodel");
     let path_str = path.to_str().expect("path is utf-8");
 
-    let result = write_utf8_file(path_str, "data 注文 = string\n");
+    let result = write_utf8_file(path_str, "data 注文 = string\n", None);
 
     assert_eq!(result, FileWriteResult::Ok);
     assert_eq!(
@@ -153,7 +153,7 @@ fn 正常に書き込むと一時ファイルを残さない() {
     let path = workspace.path("note.dmodel");
     let path_str = path.to_str().expect("path is utf-8");
 
-    write_utf8_file(path_str, "data 注文 = string\n");
+    write_utf8_file(path_str, "data 注文 = string\n", None);
 
     assert_eq!(workspace.entry_names(), ["note.dmodel"]);
 }
@@ -181,7 +181,7 @@ fn 既存ファイルを上書きすると新しい内容になる() {
 
     let path_str = path.to_str().expect("path is utf-8");
 
-    let result = write_utf8_file(path_str, "new contents\n");
+    let result = write_utf8_file(path_str, "new contents\n", None);
 
     assert_eq!(result, FileWriteResult::Ok);
     assert_eq!(
@@ -199,7 +199,7 @@ fn 空文字を書くと空ファイルになる() {
 
     let path_str = path.to_str().expect("path is utf-8");
 
-    let result = write_utf8_file(path_str, "");
+    let result = write_utf8_file(path_str, "", None);
 
     assert_eq!(result, FileWriteResult::Ok);
     assert_eq!(
@@ -214,7 +214,7 @@ fn 親ディレクトリが無いと書き込み失敗が値として返る() {
     let path = workspace.path("missing-dir").join("note.dmodel");
     let path_str = path.to_str().expect("path is utf-8");
 
-    let json = serde_json::to_value(write_utf8_file(path_str, "data 注文 = string\n"))
+    let json = serde_json::to_value(write_utf8_file(path_str, "data 注文 = string\n", None))
         .expect("result should serialize");
 
     assert_eq!(json["type"], "err");
@@ -234,7 +234,7 @@ fn ディレクトリへ書くと書き込み失敗が値として返る() {
     let path_str = path.to_str().expect("path is utf-8");
 
     let json =
-        serde_json::to_value(write_utf8_file(path_str, "nope\n")).expect("result should serialize");
+        serde_json::to_value(write_utf8_file(path_str, "nope\n", None)).expect("result should serialize");
 
     assert_eq!(json["type"], "err");
     assert_eq!(json["error"]["kind"], "writeFailed");
@@ -252,7 +252,7 @@ fn ディレクトリへの書き込み失敗後に一時ファイルを残さ�
 
     let path_str = path.to_str().expect("path is utf-8");
 
-    let result = write_utf8_file(path_str, "nope\n");
+    let result = write_utf8_file(path_str, "nope\n", None);
 
     assert!(matches!(result, FileWriteResult::Err { .. }));
     assert!(path.is_dir());
@@ -261,7 +261,7 @@ fn ディレクトリへの書き込み失敗後に一時ファイルを残さ�
 
 #[test]
 fn 書き込み失敗はjsonの値としてシリアライズされる() {
-    let result = write_utf8_file("/no/such/domain-modeler-dir/note.dmodel", "x");
+    let result = write_utf8_file("/no/such/domain-modeler-dir/note.dmodel", "x", None);
 
     let json = serde_json::to_value(&result).expect("result should serialize");
 
@@ -286,7 +286,7 @@ fn 書き込みに失敗しても既存ファイルの内容は残る() {
 
     let _restore = RestoredPermissions::make_dir_readonly(workspace.dir());
 
-    let result = write_utf8_file(path_str, "new content\n");
+    let result = write_utf8_file(path_str, "new content\n", None);
 
     assert!(matches!(result, FileWriteResult::Err { .. }));
     assert_eq!(
@@ -358,8 +358,54 @@ fn 文書書き込みと新規作成はdcanvasとdmodel以外の拡張子を拒�
     fs::write(&target, "keep").unwrap();
 
     assert!(matches!(
-        super::write_document_file(target_str, "overwrite"),
+        super::write_document_file(target_str, "overwrite", None),
         FileWriteResult::Err { .. }
     ));
     assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+}
+
+#[test]
+fn 期待するディスク版と一致すれば上書きできる() {
+    let workspace = TempWorkspace::create();
+    let path = workspace.path("order.dmodel");
+    let path_str = path.to_str().expect("path is utf-8");
+
+    fs::write(&path, "baseline").expect("fixture should be written");
+
+    let result = write_utf8_file(path_str, "local", Some("baseline"));
+
+    assert_eq!(result, FileWriteResult::Ok);
+    assert_eq!(fs::read_to_string(&path).expect("readable"), "local");
+}
+
+#[test]
+fn 期待するディスク版と異なれば競合を返し内容を維持する() {
+    let workspace = TempWorkspace::create();
+    let path = workspace.path("order.dmodel");
+    let path_str = path.to_str().expect("path is utf-8");
+
+    fs::write(&path, "external").expect("fixture should be written");
+
+    let json = serde_json::to_value(write_utf8_file(path_str, "local", Some("baseline")))
+        .expect("result should serialize");
+
+    assert_eq!(json["type"], "err");
+    assert_eq!(json["error"]["kind"], "conflict");
+    assert_eq!(json["error"]["path"], path_str);
+    assert_eq!(json["error"]["diskContents"], "external");
+    assert_eq!(fs::read_to_string(&path).expect("readable"), "external");
+}
+
+#[test]
+fn 期待版なしの書き込みはディスク版を比較せず上書きする() {
+    let workspace = TempWorkspace::create();
+    let path = workspace.path("order.dmodel");
+    let path_str = path.to_str().expect("path is utf-8");
+
+    fs::write(&path, "external").expect("fixture should be written");
+
+    let result = write_utf8_file(path_str, "local", None);
+
+    assert_eq!(result, FileWriteResult::Ok);
+    assert_eq!(fs::read_to_string(&path).expect("readable"), "local");
 }

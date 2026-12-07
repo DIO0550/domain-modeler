@@ -1,9 +1,15 @@
 /** ファイル書き込みに失敗した理由。 */
-export type FileWriteError = Readonly<{
-  kind: "writeFailed";
-  path: string;
-  message: string;
-}>;
+export type FileWriteError =
+  | Readonly<{
+      kind: "writeFailed";
+      path: string;
+      message: string;
+    }>
+  | Readonly<{
+      kind: "conflict";
+      path: string;
+      diskContents: string;
+    }>;
 
 /**
  * ファイル書き込みの結果。

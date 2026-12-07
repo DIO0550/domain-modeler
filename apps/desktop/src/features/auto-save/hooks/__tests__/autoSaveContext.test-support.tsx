@@ -7,7 +7,7 @@ import {
   type AutoSaveContextValue,
 } from "../index";
 
-export type WriteCall = Readonly<{ path: string; contents: string }>;
+export type WriteCall = Readonly<{ path: string; contents: string; expectedContents: string | undefined }>;
 
 export type AutoSaveProbe = Readonly<{
   latest: { current: AutoSaveContextValue | undefined };
@@ -24,8 +24,8 @@ export type AutoSaveProbe = Readonly<{
 export const operationsRecording = (
   writes: WriteCall[],
 ): AutoSaveOperations => ({
-  writeFile: async (path, contents) => {
-    writes.push({ path, contents });
+  writeFile: async (request) => {
+    writes.push(request);
 
     return { type: "ok" };
   },
@@ -102,8 +102,8 @@ export const operationsBlockingFirstWrite = (
 
   return {
     operations: {
-      writeFile: async (path, contents) => {
-        writes.push({ path, contents });
+      writeFile: async (request) => {
+        writes.push(request);
 
         if (writes.length > 1) {
           return { type: "ok" };

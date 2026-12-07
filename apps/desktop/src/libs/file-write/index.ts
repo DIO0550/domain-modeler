@@ -4,6 +4,13 @@ import type { FileWriteError, FileWriteResult } from "@/types/file-write";
 
 export type { FileWriteError, FileWriteResult };
 
+/** 既存文書への書き込み要求。 */
+export type FileWriteRequest = Readonly<{
+  path: string;
+  contents: string;
+  expectedContents?: string;
+}>;
+
 /**
  * ファイル書き込みの例外を失敗結果へ変換する。
  *
@@ -17,6 +24,43 @@ export const writeFileAsResult = async (
 ): Promise<FileWriteResult> => {
   try {
     return await writeFile(target.path, target.contents);
+  } catch (caught) {
+    return {
+      type: "err",
+      error: {
+        kind: "writeFailed",
+        path: target.path,
+        message: writeFailureMessage(caught),
+      },
+    };
+  }
+};
+
+/**
+ * 比較付き書き込みの例外を失敗結果へ変換する。
+ *
+ * @param writeFile 期待するディスク版つきで対象パスへ書く操作。
+ * @param target 書き込み先パス・内容・期待するディスク版。
+ * @returns 成功、競合、または書き込み失敗。
+ */
+export const writeFileRequestAsResult = async (
+  writeFile: (
+    path: string,
+    contents: string,
+    expectedContents: string | undefined,
+  ) => Promise<FileWriteResult>,
+  target: Readonly<{
+    path: string;
+    contents: string;
+    expectedContents: string | undefined;
+  }>,
+): Promise<FileWriteResult> => {
+  try {
+    return await writeFile(
+      target.path,
+      target.contents,
+      target.expectedContents,
+    );
   } catch (caught) {
     return {
       type: "err",
@@ -78,19 +122,25 @@ export const createFile = (
 
 /**
  * 既存文書へ内容をアトミックに書き込む。
- * @param path 保存先。
- * @param contents 文書の全文。
- * @returns 書き込み成功または失敗。
+ * `expectedContents` があるときはディスク版が一致する場合だけ書き、異なれば競合を返す。
+ * 省略時は利用者の明示的な上書きとして比較せずに書く。
+ *
+ * @param request 保存先・内容・任意の期待ディスク版。
+ * @returns 書き込み成功、競合、または失敗。
  */
 export const writeFile = (
-  path: string,
-  contents: string,
+  request: FileWriteRequest,
 ): Promise<FileWriteResult> =>
-  writeFileAsResult(
-    (targetPath, text) =>
+  writeFileRequestAsResult(
+    (targetPath, text, expectedContents) =>
       invoke<FileWriteResult>("write_file", {
         path: targetPath,
         contents: text,
+        expectedContents: expectedContents ?? null,
       }),
-    { path, contents },
+    {
+      path: request.path,
+      contents: request.contents,
+      expectedContents: request.expectedContents,
+    },
   );

@@ -73,7 +73,9 @@ export async function openDependencyWorkspace(
     },
   };
   const autoSaveOperations: AutoSaveOperations = {
-    writeFile: async (path, contents) => {
+    writeFile: async (request) => {
+      const path = request.path;
+      const contents = request.contents;
       files.set(path, contents);
 
       return { type: "ok" };

@@ -42,7 +42,9 @@ export const openModelWorkspace = (
     }),
   };
   const autoSaveOperations: AutoSaveOperations = {
-    writeFile: async (writePath, contents) => {
+    writeFile: async (request) => {
+      const writePath = request.path;
+      const contents = request.contents;
       files.set(writePath, contents);
 
       return { type: "ok" };

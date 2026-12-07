@@ -1,6 +1,41 @@
 import { act } from "react";
 import type { AutoSaveOperations } from "@/features/auto-save";
+import type { FileWriteResult } from "@/types/file-write";
 import type { FileWatchEvent, FileWatchOperations } from "@/libs/file-watch";
+
+/**
+ * 期待するディスク版つきの書き込みを、可変なディスク内容へ反映する。
+ *
+ * @param disk 現在のディスク内容を保持する箱。
+ * @param request 書き込み要求。
+ * @returns 一致すれば書き込み成功、異なれば競合。
+ */
+export const writeComparingExpectedContents = (
+  disk: { contents: string },
+  request: Readonly<{
+    path: string;
+    contents: string;
+    expectedContents: string | undefined;
+  }>,
+): FileWriteResult => {
+  if (
+    request.expectedContents !== undefined &&
+    disk.contents !== request.expectedContents
+  ) {
+    return {
+      type: "err",
+      error: {
+        kind: "conflict",
+        path: request.path,
+        diskContents: disk.contents,
+      },
+    };
+  }
+
+  disk.contents = request.contents;
+
+  return { type: "ok" };
+};
 
 /**
  * 1回目の書き込みだけを保留し、2回目以降は即座に成功させる自動保存操作を組み立てる。
@@ -18,7 +53,8 @@ export const autoSaveBlockingFirstWrite = (
 
   return {
     operations: {
-      writeFile: async (_path, contents) => {
+      writeFile: async (request) => {
+        const contents = request.contents;
         writes.push(contents);
 
         if (writes.length > 1) {

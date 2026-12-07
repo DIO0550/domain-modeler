@@ -53,7 +53,11 @@ export const mockCommands = (handlers: CommandHandlers): void => {
 };
 
 /** 書き込み系 command の payload。 */
-export type FilePayload = Readonly<{ path: string; contents: string }>;
+export type FilePayload = Readonly<{
+  path: string;
+  contents: string;
+  expectedContents?: string | null;
+}>;
 
 /** payload を書き込み内容として読む。 */
 export const filePayload = (payload: unknown): FilePayload =>

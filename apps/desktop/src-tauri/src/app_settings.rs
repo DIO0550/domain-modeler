@@ -126,11 +126,17 @@ impl AppSettings {
             Err(err) => return AppSettingsWriteResult::write_failed(path_str, &err.to_string()),
         };
 
-        match write_utf8_file(path_str, &json) {
+        match write_utf8_file(path_str, &json, None) {
             FileWriteResult::Ok => AppSettingsWriteResult::Ok,
             FileWriteResult::Err {
                 error: FileWriteError::WriteFailed { path, message },
             } => AppSettingsWriteResult::write_failed(&path, &message),
+            FileWriteResult::Err {
+                error: FileWriteError::Conflict { path, .. },
+            } => AppSettingsWriteResult::write_failed(
+                &path,
+                "app settings write unexpectedly conflicted",
+            ),
         }
     }
 }
