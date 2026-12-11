@@ -45,6 +45,8 @@ pub enum FileWriteResult {
 /// パスへ UTF-8 文字列をアトミックに書く。
 ///
 /// 同一ディレクトリの一時ファイルへ書いてから rename で置き換える。
+/// 既存の通常ファイルを置き換えるとき、Unix では一時ファイルを所有者専用で作り、
+/// 内容を書き終えてから元のパーミッションへ戻して公開する。
 /// 失敗しても panic せず、[`FileWriteResult::Err`] を返す。
 /// 失敗時は対象パスの既存内容を置き換えない。
 /// `expected_contents` があるときは、現在のディスク版が一致する場合だけ書き込む。
@@ -515,16 +517,41 @@ fn write_failed(path: &str, message: &str) -> FileWriteResult {
 }
 
 fn create_temp_file(target: &Path) -> io::Result<(PathBuf, File)> {
-    create_temp_file_with_options(target, false)
+    create_temp_file_with_options(target, false, TempFileMode::Umask)
 }
 
 fn create_overwrite_temp_file(target: &Path) -> io::Result<(PathBuf, File)> {
-    create_temp_file_with_options(target, true)
+    create_temp_file_with_options(target, true, overwrite_temp_mode(target)?)
+}
+
+/// 一時ファイルを作るときの Unix モード。
+enum TempFileMode {
+    /// プロセスの umask に従う。
+    Umask,
+    /// 所有者だけが読み書きできる。書き込み中の内容を他ユーザーへ見せない。
+    #[cfg_attr(not(unix), allow(dead_code))]
+    OwnerOnly,
+}
+
+#[cfg(unix)]
+fn overwrite_temp_mode(target: &Path) -> io::Result<TempFileMode> {
+    match fs::symlink_metadata(target) {
+        Ok(metadata) if metadata.is_file() => Ok(TempFileMode::OwnerOnly),
+        Ok(_) => Ok(TempFileMode::Umask),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(TempFileMode::Umask),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(not(unix))]
+fn overwrite_temp_mode(_target: &Path) -> io::Result<TempFileMode> {
+    Ok(TempFileMode::Umask)
 }
 
 fn create_temp_file_with_options(
     target: &Path,
     _allow_delete_sharing: bool,
+    _file_mode: TempFileMode,
 ) -> io::Result<(PathBuf, File)> {
     if target.file_name().is_none() {
         return Err(io::Error::new(
@@ -551,6 +578,14 @@ fn create_temp_file_with_options(
         let mut options = File::options();
 
         options.write(true).create_new(true);
+
+        #[cfg(unix)]
+        if let TempFileMode::OwnerOnly = _file_mode {
+            use std::os::unix::fs::OpenOptionsExt;
+
+            // umask で他ユーザーの読み取りが残らないよう、作成時のモードを所有者専用にする。
+            options.mode(0o600);
+        }
 
         #[cfg(windows)]
         {
@@ -596,8 +631,30 @@ fn write_temp_then_rename(
 ) -> io::Result<()> {
     file.write_all(contents.as_bytes())?;
     file.sync_all()?;
+    // バイト列を書き終えてから戻す。書き込み中の一時ファイルは所有者以外から読めない。
+    restore_existing_unix_mode(&file, target)?;
 
     fs::rename(temp_path, target)
+}
+
+#[cfg(unix)]
+fn restore_existing_unix_mode(file: &File, target: &Path) -> io::Result<()> {
+    let metadata = match fs::symlink_metadata(target) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+
+    if !metadata.is_file() {
+        return Ok(());
+    }
+
+    file.set_permissions(metadata.permissions())
+}
+
+#[cfg(not(unix))]
+fn restore_existing_unix_mode(_file: &File, _target: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 #[cfg(test)]
