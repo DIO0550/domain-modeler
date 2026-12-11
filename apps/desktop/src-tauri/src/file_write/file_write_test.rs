@@ -233,8 +233,8 @@ fn ディレクトリへ書くと書き込み失敗が値として返る() {
 
     let path_str = path.to_str().expect("path is utf-8");
 
-    let json =
-        serde_json::to_value(write_utf8_file(path_str, "nope\n", None)).expect("result should serialize");
+    let json = serde_json::to_value(write_utf8_file(path_str, "nope\n", None))
+        .expect("result should serialize");
 
     assert_eq!(json["type"], "err");
     assert_eq!(json["error"]["kind"], "writeFailed");
@@ -408,4 +408,92 @@ fn 期待版なしの書き込みはディスク版を比較せず上書きす�
 
     assert_eq!(result, FileWriteResult::Ok);
     assert_eq!(fs::read_to_string(&path).expect("readable"), "local");
+}
+
+#[cfg(unix)]
+#[test]
+fn 上書き用の一時ファイルは所有者以外から読めない() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let workspace = TempWorkspace::create();
+    let target = workspace.path("shared.dmodel");
+
+    fs::write(&target, "shared\n").expect("fixture should be written");
+    set_unix_mode(&target, 0o644);
+
+    let (temp_path, temp_file) = super::create_overwrite_temp_file(&target).unwrap();
+    let mode = temp_file
+        .metadata()
+        .expect("temp metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+
+    drop(temp_file);
+    fs::remove_file(temp_path).unwrap();
+
+    assert_eq!(mode, 0o600);
+}
+
+#[cfg(unix)]
+#[test]
+fn 所有者専用の文書を複数回上書きしても内容とモードを維持する() {
+    let workspace = TempWorkspace::create();
+    let path = workspace.path("secret.dmodel");
+    let path_str = path.to_str().expect("path is utf-8");
+
+    fs::write(&path, "first\n").expect("fixture should be written");
+    set_unix_mode(&path, 0o600);
+
+    let first = write_utf8_file(path_str, "second\n", None);
+
+    assert_eq!(first, FileWriteResult::Ok);
+    assert_eq!(fs::read_to_string(&path).expect("readable"), "second\n");
+    assert_eq!(unix_mode(&path), 0o600);
+
+    let second = write_utf8_file(path_str, "third\n", None);
+
+    assert_eq!(second, FileWriteResult::Ok);
+    assert_eq!(fs::read_to_string(&path).expect("readable"), "third\n");
+    assert_eq!(unix_mode(&path), 0o600);
+}
+
+#[cfg(unix)]
+#[test]
+fn グループ読み取り可能な文書を上書きしても元のモードを維持する() {
+    let workspace = TempWorkspace::create();
+    let path = workspace.path("group.dmodel");
+    let path_str = path.to_str().expect("path is utf-8");
+
+    fs::write(&path, "old\n").expect("fixture should be written");
+    set_unix_mode(&path, 0o640);
+
+    let result = write_utf8_file(path_str, "new\n", None);
+
+    assert_eq!(result, FileWriteResult::Ok);
+    assert_eq!(fs::read_to_string(&path).expect("readable"), "new\n");
+    assert_eq!(unix_mode(&path), 0o640);
+}
+
+#[cfg(unix)]
+fn set_unix_mode(path: &std::path::Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut permissions = fs::symlink_metadata(path)
+        .expect("metadata should be readable")
+        .permissions();
+
+    permissions.set_mode(mode);
+    fs::set_permissions(path, permissions).expect("mode should be set");
+}
+
+#[cfg(unix)]
+fn unix_mode(path: &std::path::Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+
+    fs::symlink_metadata(path)
+        .expect("metadata should be readable")
+        .permissions()
+        .mode()
+        & 0o777
 }
